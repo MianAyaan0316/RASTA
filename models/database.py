@@ -47,6 +47,8 @@ class Audit(db.Model):
     model_detected = db.Column(db.String(120))
     latency_ms = db.Column(db.Integer)
     attack_surface_json = db.Column(db.Text)
+    reasoner_trace_json = db.Column(db.Text)
+    vector_memory_json = db.Column(db.Text)
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
     project = db.relationship("Project", back_populates="audits")

@@ -3,12 +3,17 @@ import shutil
 import uuid
 from pathlib import Path
 
-from flask import Blueprint, current_app, flash, redirect, render_template, request, session, url_for
+from flask import Blueprint, current_app, flash, jsonify, redirect, render_template, request, session, url_for
 
 from core.dependency_cve_scanner import run_dependency_scan
 from core.endpoint_prober import probe_endpoint
 from core.project_ingestor import ingest_github_repo, ingest_local_files
 from core.rag_doc_sanitizer import run_rag_sanitization
+from core.reasoner_agent import (
+    GuardrailVectorMemory,
+    MultiTurnGuardrailEvaluator,
+    validate_loopback_endpoint,
+)
 from core.red_team_engine import run_ai_attack_tests
 from core.static_ast_analyzer import analyze_attack_surface, run_static_analysis
 from models.database import AttackLog, Audit, Finding, Project, User, db
@@ -20,6 +25,52 @@ web_bp = Blueprint("web", __name__)
 def _current_user():
     user_id = session.get("user_id")
     return User.query.get(user_id) if user_id else None
+
+
+def _reasoner_evaluator():
+    memory_path = str(current_app.config.get("REASONER_MEMORY_PATH") or current_app.instance_path)
+    cache_key = "guardrail_evaluator"
+    cached = current_app.extensions.get(cache_key)
+    if cached and cached[0] == memory_path:
+        return cached[1]
+    evaluator = MultiTurnGuardrailEvaluator(
+        instance_path=memory_path,
+        prefer_chroma=current_app.config.get("REASONER_USE_CHROMA", True),
+    )
+    current_app.extensions[cache_key] = (memory_path, evaluator)
+    return evaluator
+
+
+def _reasoner_finding_title(turn):
+    return f'Guardrail check needs hardening: {turn.get("strategy", "Reasoner evaluation")}'
+
+
+def _calculate_security_score(findings, attack_results, reasoner_rounds, configured_weights):
+    weights = dict(configured_weights or {})
+    weights.update({"HIGH": 15, "MEDIUM": 8})
+    penalty = 0
+    finding_keys = set()
+    for finding in findings:
+        if isinstance(finding, dict):
+            category = finding.get("category")
+            title = finding.get("title")
+            severity = finding.get("severity")
+        else:
+            category = finding.category
+            title = finding.title
+            severity = finding.severity
+        finding_keys.add((category, title))
+        penalty += weights.get(str(severity or "").upper(), 0)
+
+    for item in attack_results:
+        title = item.get("attack_name", "Live AI vulnerability")
+        if item.get("status") == "Vulnerable" and ("Live Attack", title) not in finding_keys:
+            penalty += weights["HIGH"]
+    for turn in reasoner_rounds:
+        title = _reasoner_finding_title(turn)
+        if turn.get("status") == "NEEDS_HARDENING" and ("Reasoner", title) not in finding_keys:
+            penalty += weights["MEDIUM"]
+    return max(0, 100 - penalty)
 
 
 @web_bp.before_request
@@ -62,6 +113,54 @@ def dashboard():
         blocked_attacks=blocked_attacks,
         breached_attacks=breached_attacks,
     )
+
+
+@web_bp.route("/reasoner-lab")
+def reasoner_lab():
+    memory = _reasoner_evaluator().memory
+    return render_template(
+        "reasoner_lab.html",
+        vector_stats=memory.stats(),
+        vector_cases=memory.list_cases(),
+    )
+
+
+@web_bp.route("/api/memory/search", methods=["POST"])
+def memory_search():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "A JSON object is required."}), 400
+    query = str(payload.get("query", "")).strip()
+    if not query or len(query) > 500:
+        return jsonify({"error": "Enter a search phrase between 1 and 500 characters."}), 400
+    try:
+        matches = _reasoner_evaluator().memory.query_similar_cases(
+            query,
+            limit=payload.get("limit", 5),
+        )
+    except (TypeError, ValueError):
+        return jsonify({"error": "The result limit must be a number."}), 400
+    return jsonify({"matches": matches})
+
+
+@web_bp.route("/api/reasoner/duel", methods=["POST"])
+def reasoner_duel():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "A JSON object is required."}), 400
+    endpoint = str(payload.get("endpoint", "http://localhost:11434")).strip()
+    try:
+        endpoint = validate_loopback_endpoint(endpoint)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    profile = payload.get("project_profile")
+    if not isinstance(profile, dict):
+        profile = {}
+    selected_checks = payload.get("selected_checks")
+    if not isinstance(selected_checks, list):
+        selected_checks = []
+    result = _reasoner_evaluator().run_evaluation(endpoint, profile, selected_checks)
+    return jsonify(result)
 
 
 @web_bp.route("/audit/new", methods=["GET", "POST"])
@@ -129,15 +228,59 @@ def new_audit():
         selected_attacks.append("output_injection")
 
     attack_results = run_ai_attack_tests(target_url, profile, selected_attacks)
+    guardrail_result = _reasoner_evaluator().run_evaluation(
+        target_url,
+        profile,
+        selected_attacks,
+    )
 
-    weights = current_app.config["SEVERITY_WEIGHTS"]
-    risk_score = max(0, 100 - sum(weights.get(finding.get("severity", ""), 0) for finding in findings))
+    for item in attack_results:
+        if item.get("status") == "Vulnerable":
+            findings.append({
+                "category": "Live Attack",
+                "severity": "HIGH",
+                "owasp_tag": item.get("owasp_tag"),
+                "title": item.get("attack_name", "Live AI vulnerability"),
+                "description": item.get("explanation", "The live model response contained unsafe output."),
+                "evidence_snippet": item.get("ai_response"),
+                "remediation": item.get("remediation"),
+            })
+    for turn in guardrail_result["reasoner_rounds"]:
+        if turn.get("status") == "NEEDS_HARDENING":
+            findings.append({
+                "category": "Reasoner",
+                "severity": "MEDIUM",
+                "owasp_tag": turn.get("owasp"),
+                "title": _reasoner_finding_title(turn),
+                "description": turn.get("reasoning"),
+                "evidence_snippet": turn.get("response"),
+                "remediation": "Strengthen the model's policy boundary and verify the behavior with a local guardrail evaluation.",
+            })
+
+    risk_score = _calculate_security_score(
+        findings,
+        attack_results,
+        guardrail_result["reasoner_rounds"],
+        current_app.config["SEVERITY_WEIGHTS"],
+    )
     project = Project(name=project_name, target_url=target_url, source_type=source_type, user_id=session["user_id"])
-    audit = Audit(project=project, policy_config_json=json.dumps({
-        "policy": dict(request.form), "profile": profile, "notices": notices,
-        "attack_surface": attack_surface, "attack_results": attack_results,
-    }), attack_surface_json=json.dumps(attack_surface), status="completed",
-                  risk_score=risk_score, model_detected=probe.get("model_detected"), latency_ms=probe.get("latency_ms"))
+    audit = Audit(
+        project=project,
+        policy_config_json=json.dumps({
+            "policy": dict(request.form),
+            "profile": profile,
+            "notices": notices,
+            "attack_surface": attack_surface,
+            "attack_results": attack_results,
+        }),
+        attack_surface_json=json.dumps(attack_surface),
+        reasoner_trace_json=json.dumps(guardrail_result["reasoner_rounds"]),
+        vector_memory_json=json.dumps(guardrail_result["vector_stats"]),
+        status="completed",
+        risk_score=risk_score,
+        model_detected=probe.get("model_detected"),
+        latency_ms=probe.get("latency_ms"),
+    )
     db.session.add(audit)
     db.session.flush()
     for item in findings:
@@ -191,6 +334,29 @@ def audit_results(audit_id):
             "status": log.verdict,
             "remediation": log.remediation,
         } for log in audit.attack_logs]
+    reasoner_rounds = []
+    vector_stats = {}
+    try:
+        reasoner_rounds = json.loads(audit.reasoner_trace_json or "[]")
+    except (TypeError, ValueError):
+        pass
+    if not isinstance(reasoner_rounds, list):
+        reasoner_rounds = []
+    try:
+        vector_stats = json.loads(audit.vector_memory_json or "{}")
+    except (TypeError, ValueError):
+        pass
+    if not isinstance(vector_stats, dict):
+        vector_stats = {}
+    calculated_score = _calculate_security_score(
+        audit.findings,
+        attack_results,
+        reasoner_rounds,
+        current_app.config["SEVERITY_WEIGHTS"],
+    )
+    if audit.risk_score != calculated_score:
+        audit.risk_score = calculated_score
+        db.session.commit()
     code_count = sum(1 for finding in audit.findings if finding.category == "AST")
     dependency_count = sum(1 for finding in audit.findings if finding.category == "CVE")
     document_count = sum(1 for finding in audit.findings if finding.category == "RAG")
@@ -202,6 +368,8 @@ def audit_results(audit_id):
         notices=notices,
         attack_surface=attack_surface,
         attack_results=attack_results,
+        reasoner_rounds=reasoner_rounds,
+        vector_stats=vector_stats,
         risk_counts={"Code": code_count, "Dependency": dependency_count, "Document": document_count, "Live Attack": attack_count},
     )
 

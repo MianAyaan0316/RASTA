@@ -26,8 +26,14 @@ def create_app(config_object=Config):
             audit_columns = {column["name"] for column in inspector.get_columns("audits")}
             finding_columns = {column["name"] for column in inspector.get_columns("findings")}
             attack_columns = {column["name"] for column in inspector.get_columns("attack_logs")}
-            if "attack_surface_json" not in audit_columns:
-                db.session.execute(text("ALTER TABLE audits ADD COLUMN attack_surface_json TEXT"))
+            for statement in (
+                "ALTER TABLE audits ADD COLUMN attack_surface_json TEXT",
+                "ALTER TABLE audits ADD COLUMN reasoner_trace_json TEXT",
+                "ALTER TABLE audits ADD COLUMN vector_memory_json TEXT",
+            ):
+                column_name = statement.split(" ADD COLUMN ")[1].split()[0]
+                if column_name not in audit_columns:
+                    db.session.execute(text(statement))
             if "file_path" not in finding_columns:
                 db.session.execute(text("ALTER TABLE findings ADD COLUMN file_path VARCHAR(500)"))
             if "line_number" not in finding_columns:

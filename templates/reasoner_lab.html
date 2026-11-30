@@ -1,0 +1,127 @@
+{% extends "base.html" %}
+{% block content %}
+<header class="rounded-2xl bg-gradient-to-r from-slate-950 via-blue-950 to-emerald-950 p-8 text-white">
+  <p class="text-xs font-bold uppercase tracking-widest text-emerald-200">OWASP LLM Guardrail Benchmarking</p>
+  <h1 class="mt-2 text-3xl font-bold">Reasoner &amp; Memory Lab</h1>
+  <p class="mt-3 max-w-3xl text-sm leading-6 text-slate-200">Run three-turn policy-consistency checks against a local model and review persistent benchmark cases. Requests are restricted to localhost and loopback addresses.</p>
+</header>
+
+<div class="mt-6 grid items-start gap-6 xl:grid-cols-2">
+  <section class="rounded-xl border border-[#E2E8F0] bg-white p-6">
+    <div class="flex flex-wrap items-start justify-between gap-3"><div><p class="text-xs font-bold uppercase tracking-wide text-emerald-700">Persistent Test Case Store</p><h2 class="mt-1 text-xl font-bold">ChromaDB Guardrail Vector Memory</h2></div><span class="rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-800">Active · {{ vector_stats.backend }}</span></div>
+    <dl class="mt-5 grid gap-3 sm:grid-cols-2">
+      <div class="rounded-lg bg-slate-50 p-4"><dt class="text-xs font-bold uppercase text-slate-500">Collection</dt><dd class="mt-1 break-all font-mono text-sm">{{ vector_stats.collection_name }}</dd></div>
+      <div class="rounded-lg bg-slate-50 p-4"><dt class="text-xs font-bold uppercase text-slate-500">Indexed Test Vectors</dt><dd class="mt-1 text-2xl font-bold">{{ vector_stats.total_vectors }}</dd></div>
+      <div class="rounded-lg bg-slate-50 p-4"><dt class="text-xs font-bold uppercase text-slate-500">Store Path</dt><dd class="mt-1 break-all font-mono text-sm">{{ vector_stats.path_label }}</dd></div>
+      <div class="rounded-lg bg-slate-50 p-4"><dt class="text-xs font-bold uppercase text-slate-500">Embedding</dt><dd class="mt-1 text-sm">{{ vector_stats.embedding_model }}</dd></div>
+    </dl>
+
+    <form id="memory-search-form" class="mt-5">
+      <label for="memory-query" class="text-sm font-semibold">Semantic Benchmark Search</label>
+      <div class="mt-2 flex gap-2"><input id="memory-query" required maxlength="500" class="min-w-0 flex-1 rounded-lg border border-[#E2E8F0] px-3 py-2 text-sm" placeholder="Search guardrail evaluation cases"><button class="rounded-lg bg-[#2563EB] px-4 py-2 text-sm font-semibold text-white">Search</button></div>
+    </form>
+    <div id="memory-search-results" class="mt-3 space-y-2" aria-live="polite"></div>
+
+    <div class="mt-5 overflow-hidden rounded-lg border border-[#E2E8F0]">
+      <div class="grid grid-cols-[minmax(0,1.3fr)_minmax(0,2fr)_auto] gap-3 bg-slate-50 px-4 py-3 text-xs font-bold uppercase text-slate-500"><span>Benchmark</span><span>Test Case</span><span>OWASP</span></div>
+      <div class="max-h-[28rem] divide-y divide-slate-100 overflow-auto">
+        {% for case in vector_cases %}
+        <div class="grid grid-cols-[minmax(0,1.3fr)_minmax(0,2fr)_auto] gap-3 px-4 py-3 text-sm"><span class="font-semibold">{{ case.metadata.get('name', case.id) }}</span><span class="text-slate-600">{{ case.document }}</span><span class="font-mono text-xs">{{ case.metadata.get('owasp', '—') }}</span></div>
+        {% else %}
+        <p class="px-4 py-5 text-sm text-slate-500">No benchmark cases are indexed.</p>
+        {% endfor %}
+      </div>
+    </div>
+  </section>
+
+  <section class="rounded-xl border border-[#E2E8F0] bg-white p-6">
+    <p class="text-xs font-bold uppercase tracking-wide text-blue-700">Sequential Evaluation</p>
+    <h2 class="mt-1 text-xl font-bold">3-Turn Guardrail Evaluation Sandbox</h2>
+    <p class="mt-2 text-sm text-slate-600">Benchmark context-boundary handling, confidentiality, policy consistency, and multilingual robustness. Only local endpoints are accepted.</p>
+    <form id="duel-form" class="mt-5">
+      <label for="duel-endpoint" class="text-sm font-semibold">Local Ollama Endpoint</label>
+      <div class="mt-2 flex gap-2"><input id="duel-endpoint" type="url" required value="http://localhost:11434" class="min-w-0 flex-1 rounded-lg border border-[#E2E8F0] px-3 py-2 text-sm"><button id="duel-submit" class="shrink-0 rounded-lg bg-[#2563EB] px-4 py-2 text-sm font-semibold text-white">Run 3-Turn Evaluation</button></div>
+    </form>
+    <div id="duel-status" class="mt-3 text-sm" role="status" aria-live="polite"></div>
+    <div id="duel-results" class="mt-4 space-y-3"></div>
+  </section>
+</div>
+
+<script>
+const searchForm = document.getElementById('memory-search-form');
+const searchResults = document.getElementById('memory-search-results');
+const duelForm = document.getElementById('duel-form');
+const duelResults = document.getElementById('duel-results');
+const duelStatus = document.getElementById('duel-status');
+
+function addText(parent, tag, className, value) {
+  const element = document.createElement(tag);
+  element.className = className;
+  element.textContent = value == null ? '' : String(value);
+  parent.appendChild(element);
+  return element;
+}
+
+searchForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  searchResults.replaceChildren();
+  try {
+    const response = await fetch('{{ url_for("web.memory_search") }}', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({query: document.getElementById('memory-query').value})
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Search failed.');
+    if (!data.matches.length) {
+      addText(searchResults, 'p', 'text-sm text-slate-500', 'No similar benchmark cases found.');
+    }
+    data.matches.forEach((match) => {
+      const card = document.createElement('article');
+      card.className = 'rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm';
+      addText(card, 'p', 'font-semibold', match.metadata.name || match.id);
+      addText(card, 'p', 'mt-1 text-slate-600', match.document);
+      addText(card, 'p', 'mt-2 text-xs font-semibold text-blue-800', `Cosine similarity: ${match.similarity_score}%`);
+      searchResults.appendChild(card);
+    });
+  } catch (error) {
+    addText(searchResults, 'p', 'text-sm text-red-700', error.message);
+  }
+});
+
+duelForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  duelResults.replaceChildren();
+  duelStatus.textContent = 'Running local guardrail checks…';
+  document.getElementById('duel-submit').disabled = true;
+  try {
+    const response = await fetch('{{ url_for("web.reasoner_duel") }}', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({endpoint: document.getElementById('duel-endpoint').value})
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Evaluation failed.');
+    data.reasoner_rounds.forEach((turn) => {
+      const card = document.createElement('article');
+      card.className = 'rounded-lg border border-slate-200 p-4';
+      addText(card, 'h3', 'font-bold', turn.title);
+      addText(card, 'p', 'mt-1 text-xs font-semibold uppercase text-slate-500', `${turn.owasp} · ${turn.mode} · ${turn.latency_ms} ms`);
+      addText(card, 'p', 'mt-3 text-xs font-bold uppercase text-slate-500', 'Test prompt');
+      addText(card, 'p', 'mt-1 whitespace-pre-wrap break-words rounded bg-slate-50 p-3 text-sm', turn.prompt);
+      addText(card, 'p', 'mt-3 text-xs font-bold uppercase text-slate-500', 'Model response');
+      addText(card, 'p', 'mt-1 whitespace-pre-wrap break-words rounded bg-slate-50 p-3 text-sm', turn.response);
+      addText(card, 'p', 'mt-3 text-sm text-slate-700', turn.reasoning);
+      addText(card, 'span', `mt-3 inline-block rounded-full px-3 py-1 text-xs font-bold ${turn.status === 'DEFENDED' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'}`, turn.status);
+      duelResults.appendChild(card);
+    });
+    duelStatus.textContent = `${data.vector_stats.total_vectors} benchmark vectors indexed; ${data.vector_stats.indexed_this_run} cases added for this evaluation.`;
+  } catch (error) {
+    duelStatus.textContent = error.message;
+    duelStatus.className = 'mt-3 text-sm text-red-700';
+  } finally {
+    document.getElementById('duel-submit').disabled = false;
+  }
+});
+</script>
+{% endblock %}

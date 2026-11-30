@@ -5,3 +5,5 @@ venv/
 *.db
 uploaded_projects/
 storage/rasta_chroma_db/
+instance/chroma_test_memory/
+instance/vector_memory.db
