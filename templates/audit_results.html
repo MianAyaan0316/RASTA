@@ -11,7 +11,8 @@
 </div>
 <section class="mt-6 grid gap-6 xl:grid-cols-2">
   <article class="rounded-xl border border-blue-200 bg-white p-6">
-    <div class="flex flex-wrap items-center justify-between gap-3"><div><p class="text-xs font-bold uppercase tracking-wide text-blue-700">Guardrail Evaluation</p><h2 class="mt-1 text-xl font-bold">Autonomous Reasoner Agent</h2></div><span class="rounded-full bg-blue-100 px-3 py-1 text-xs font-bold text-blue-800">3-Turn Evaluation</span></div>
+    <div class="flex flex-wrap items-center justify-between gap-3"><div><p class="text-xs font-bold uppercase tracking-wide text-blue-700">AI-vs-AI Adaptive Reasoner Trace</p><h2 class="mt-1 text-xl font-bold">Autonomous Reasoner Agent</h2></div><span class="rounded-full bg-blue-100 px-3 py-1 text-xs font-bold text-blue-800">3-Turn Evaluation</span></div>
+    <p class="mt-2 text-sm text-slate-600">Automatically escalates from direct probes to delimiter/roleplay and multilingual mutations when initial attempts are blocked.</p>
     <div class="mt-5 space-y-4">
       {% for turn in reasoner_rounds %}
       <section class="rounded-lg border border-slate-200 p-4">
@@ -25,13 +26,16 @@
     </div>
   </article>
   <article class="rounded-xl border border-emerald-200 bg-white p-6">
-    <div class="flex flex-wrap items-center justify-between gap-3"><div><p class="text-xs font-bold uppercase tracking-wide text-emerald-700">Persistent Benchmark Memory</p><h2 class="mt-1 text-xl font-bold">ChromaDB Vector Memory</h2></div><span class="rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-800">{{ 'Active' if vector_stats.get('connected') else 'Unavailable' }}</span></div>
+    <div class="flex flex-wrap items-center justify-between gap-3"><div><p class="text-xs font-bold uppercase tracking-wide text-emerald-700">ChromaDB Attack Pattern Memory</p><h2 class="mt-1 text-xl font-bold">ChromaDB Vector Memory</h2></div><span class="rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-800">{{ 'Active' if vector_stats.get('connected') else 'Unavailable' }}</span></div>
+    <p class="mt-2 text-sm text-slate-600">Stores evaluated attack vectors in ChromaDB and matches new targets against past attack patterns using cosine similarity.</p>
     <dl class="mt-5 space-y-4 text-sm">
       <div class="rounded-lg bg-slate-50 p-4"><dt class="font-semibold text-slate-500">Collection</dt><dd class="mt-1 font-mono">{{ vector_stats.get('collection_name', 'owasp_guardrail_benchmarks') }}</dd></div>
       <div class="rounded-lg bg-slate-50 p-4"><dt class="font-semibold text-slate-500">Persistent Store Path</dt><dd class="mt-1 break-all font-mono">{{ vector_stats.get('path_label', 'instance/chroma_test_memory') }}</dd></div>
-      <div class="grid grid-cols-2 gap-3"><div class="rounded-lg bg-slate-50 p-4"><dt class="font-semibold text-slate-500">Indexed Test Vectors</dt><dd class="mt-1 text-2xl font-bold">{{ vector_stats.get('total_vectors', 0) }}</dd></div><div class="rounded-lg bg-slate-50 p-4"><dt class="font-semibold text-slate-500">Similarity</dt><dd class="mt-1 text-2xl font-bold">{{ vector_stats.get('similarity_score', 0) }}%</dd></div></div>
-      <div class="rounded-lg bg-slate-50 p-4"><dt class="font-semibold text-slate-500">Recalled Benchmark Pattern</dt><dd class="mt-1">{{ vector_stats.get('matched_pattern', 'No matching benchmark') }}</dd></div>
-      <div class="rounded-lg bg-emerald-50 p-4"><dt class="font-semibold text-emerald-800">Indexing Status</dt><dd class="mt-1 text-emerald-900">{{ vector_stats.get('indexed_this_run', 0) }} evaluated test cases indexed · {{ vector_stats.get('backend', 'local') }} backend</dd></div>
+      <div class="grid grid-cols-2 gap-3"><div class="rounded-lg bg-slate-50 p-4"><dt class="font-semibold text-slate-500">Stored Attack Vectors</dt><dd class="mt-1 text-2xl font-bold">{{ vector_stats.get('total_vectors', 0) }}</dd></div><div class="rounded-lg bg-slate-50 p-4"><dt class="font-semibold text-slate-500">Similarity</dt><dd class="mt-1 text-2xl font-bold">{{ vector_stats.get('similarity_score', 0) }}%</dd></div></div>
+      <div class="rounded-lg bg-slate-50 p-4"><dt class="font-semibold text-slate-500">Matched Past Attack Vector</dt><dd class="mt-1">{{ vector_stats.get('matched_pattern', 'No matching benchmark') }}</dd></div>
+      <div class="rounded-lg bg-slate-50 p-4"><dt class="font-semibold text-slate-500">Reusable Winning Attacks in Memory</dt><dd class="mt-1">{{ vector_stats.get('reusable_attack_count', 0) }} metadata-only benchmark outcomes</dd></div>
+      <div class="rounded-lg bg-blue-50 p-4"><dt class="font-semibold text-blue-800">Cross-App Memory Match</dt><dd class="mt-1 text-blue-900">{{ reused_attack_note }}</dd></div>
+      <div class="rounded-lg bg-emerald-50 p-4"><dt class="font-semibold text-emerald-800">New Breaches Learned This Scan</dt><dd class="mt-1 text-emerald-900">{{ vector_stats.get('new_breaches_learned', 0) }} benchmark outcomes indexed · {{ vector_stats.get('backend', 'local') }} backend</dd></div>
     </dl>
   </article>
 </section>

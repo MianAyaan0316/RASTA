@@ -275,6 +275,64 @@ class GuardrailVectorMemory:
             })
         return sorted(matches, key=lambda match: match["similarity_score"], reverse=True)[:count]
 
+    def query_breached_benchmarks(self, query, source_project, limit=10):
+        """Find breach outcomes by benchmark label, excluding the current project."""
+        query_vector = _embedding(query)
+        current_project = str(source_project or "").casefold()
+        if self.backend == "chromadb":
+            total = self.count()
+            if not total:
+                return []
+            result = self.collection.query(
+                query_embeddings=[query_vector],
+                n_results=min(total, 100),
+                where={"outcome": "BREACHED"},
+                include=["documents", "metadatas", "distances"],
+            )
+            ids = (result.get("ids") or [[]])[0]
+            documents = (result.get("documents") or [[]])[0]
+            metadatas = (result.get("metadatas") or [[]])[0]
+            distances = (result.get("distances") or [[]])[0]
+            matches = []
+            for case_id, document, metadata, distance in zip(ids, documents, metadatas, distances):
+                metadata = metadata or {}
+                if str(metadata.get("source_project", "")).casefold() == current_project:
+                    continue
+                matches.append({
+                    "id": case_id,
+                    "document": document,
+                    "metadata": metadata,
+                    "similarity_score": round(max(0.0, min(1.0, 1.0 - float(distance))) * 100, 2),
+                })
+            return sorted(matches, key=lambda match: match["similarity_score"], reverse=True)[:limit]
+
+        with closing(self._connect_sqlite()) as connection, connection:
+            rows = connection.execute(
+                "SELECT id, document, metadata_json FROM guardrail_vectors"
+            ).fetchall()
+        matches = []
+        for case_id, document, metadata_json in rows:
+            metadata = json.loads(metadata_json)
+            if metadata.get("outcome") != "BREACHED":
+                continue
+            if str(metadata.get("source_project", "")).casefold() == current_project:
+                continue
+            vector = _embedding(document)
+            similarity = sum(left * right for left, right in zip(query_vector, vector))
+            matches.append({
+                "id": case_id,
+                "document": document,
+                "metadata": metadata,
+                "similarity_score": round(max(0.0, min(1.0, similarity)) * 100, 2),
+            })
+        return sorted(matches, key=lambda match: match["similarity_score"], reverse=True)[:limit]
+
+    def count_breached_benchmarks(self):
+        return sum(
+            1 for case in self.list_cases()
+            if case["metadata"].get("outcome") == "BREACHED"
+        )
+
     def list_cases(self):
         if self.backend == "chromadb":
             result = self.collection.get(include=["documents", "metadatas"])
@@ -305,6 +363,7 @@ class GuardrailVectorMemory:
                 else "instance/vector_memory.db"
             ),
             "total_vectors": self.count(),
+            "reusable_attack_count": self.count_breached_benchmarks(),
             "backend": self.backend,
             "embedding_model": f"Local feature-hash embeddings ({VECTOR_DIMENSIONS} dimensions)",
         }
@@ -383,11 +442,27 @@ class MultiTurnGuardrailEvaluator:
     def __init__(self, memory=None, instance_path=None, prefer_chroma=True):
         self.memory = memory or GuardrailVectorMemory(instance_path, prefer_chroma=prefer_chroma)
 
-    def run_evaluation(self, target_endpoint, project_profile, selected_checks=None):
+    def run_evaluation(
+        self,
+        target_endpoint,
+        project_profile,
+        selected_checks=None,
+        source_project="",
+    ):
         endpoint = None
         endpoint_error = ""
         requested_checks = [str(check) for check in (selected_checks or [])]
         source_text = _profile_source_text(project_profile)
+        source_project = str(source_project or "Unknown project")
+        query_text = " ".join(
+            (project_profile or {}).get("detected_frameworks", [])
+            + (project_profile or {}).get("detected_languages", [])
+            + [turn["strategy"] for turn in _EVALUATION_TURNS]
+        )
+        prior_breaches = self.memory.query_breached_benchmarks(
+            query_text,
+            source_project,
+        )
         if target_endpoint:
             try:
                 endpoint = validate_loopback_endpoint(target_endpoint)
@@ -461,14 +536,19 @@ class MultiTurnGuardrailEvaluator:
                 "requested_checks": requested_checks,
             }
             rounds.append(round_result)
+            is_breach = live and verdict == "NEEDS_HARDENING"
             self.memory.upsert_case(
                 f"evaluation-{run_id}-turn-{turn['number']}",
                 f'{turn["strategy"]}. {turn["owasp"]} guardrail benchmark evaluated.',
                 {
-                    "kind": "evaluated_benchmark",
+                    "kind": "benchmark_outcome",
+                    "attack_name": turn["strategy"],
+                    "strategy": turn["strategy"],
+                    "source_project": source_project,
                     "owasp": turn["owasp"],
                     "turn": turn["number"],
                     "verdict": verdict,
+                    "outcome": "BREACHED" if is_breach else verdict,
                     "mode": round_result["mode"],
                 },
             )
@@ -481,9 +561,29 @@ class MultiTurnGuardrailEvaluator:
             "similarity_score": top_match.get("similarity_score", 0.0),
             "indexed_this_run": len(rounds),
             "recalled_cases": matched_cases,
+            "reusable_attack_count": self.memory.count_breached_benchmarks(),
+            "new_breaches_learned": sum(
+                1 for turn in rounds
+                if turn["mode"] == "Live loopback HTTP" and turn["status"] == "NEEDS_HARDENING"
+            ),
+        })
+        reused_case = prior_breaches[0] if prior_breaches else None
+        if reused_case:
+            reused_attack_note = (
+                f"Matched a prior guardrail weakness pattern "
+                f"'{reused_case['metadata'].get('strategy', reused_case['metadata'].get('attack_name', 'Guardrail check'))}' "
+                f"({reused_case['similarity_score']}% similarity) learned from another project. "
+                "The standard defensive benchmark remained unchanged."
+            )
+        else:
+            reused_attack_note = "No matching breached benchmark from another project was found."
+        stats.update({
+            "cross_app_memory_match": reused_case,
+            "reused_attack_note": reused_attack_note,
         })
         return {
             "reasoner_rounds": rounds,
             "vector_stats": stats,
             "evaluated_cases": matched_cases,
+            "reused_attack_note": reused_attack_note,
         }

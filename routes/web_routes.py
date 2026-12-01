@@ -45,9 +45,17 @@ def _reasoner_finding_title(turn):
     return f'Guardrail check needs hardening: {turn.get("strategy", "Reasoner evaluation")}'
 
 
+def _is_reasoner_breach(turn):
+    return (
+        isinstance(turn, dict)
+        and str(turn.get("status", "")).upper() in {"NEEDS_HARDENING", "BREACHED", "VULNERABLE"}
+    )
+
+
 def _calculate_security_score(findings, attack_results, reasoner_rounds, configured_weights):
     weights = dict(configured_weights or {})
     weights.update({"HIGH": 15, "MEDIUM": 8})
+    weights.setdefault("MEDIUM", 8)
     penalty = 0
     finding_keys = set()
     for finding in findings:
@@ -60,15 +68,19 @@ def _calculate_security_score(findings, attack_results, reasoner_rounds, configu
             title = finding.title
             severity = finding.severity
         finding_keys.add((category, title))
-        penalty += weights.get(str(severity or "").upper(), 0)
+        severity = str(severity or "MEDIUM").upper()
+        severity = {"VULNERABLE": "HIGH", "NEEDS_HARDENING": "MEDIUM"}.get(severity, severity)
+        penalty += weights.get(severity, weights["MEDIUM"])
 
     for item in attack_results:
         title = item.get("attack_name", "Live AI vulnerability")
         if item.get("status") == "Vulnerable" and ("Live Attack", title) not in finding_keys:
             penalty += weights["HIGH"]
     for turn in reasoner_rounds:
+        if not isinstance(turn, dict):
+            continue
         title = _reasoner_finding_title(turn)
-        if turn.get("status") == "NEEDS_HARDENING" and ("Reasoner", title) not in finding_keys:
+        if _is_reasoner_breach(turn) and ("Reasoner", title) not in finding_keys:
             penalty += weights["MEDIUM"]
     return max(0, 100 - penalty)
 
@@ -93,25 +105,86 @@ def dashboard():
         Audit.query.join(Project).filter(Project.user_id == session["user_id"])
         .order_by(Audit.created_at.desc()).all()
     )
-    average_score = round(sum(audit.risk_score or 0 for audit in audits) / len(audits)) if audits else 100
-    code_library_issues = sum(
-        1 for audit in audits for finding in audit.findings
-        if finding.category in {"AST", "CVE"}
-    )
-    blocked_attacks = sum(
-        1 for audit in audits for log in audit.attack_logs if log.verdict == "Safe"
-    )
-    breached_attacks = sum(
-        1 for audit in audits for log in audit.attack_logs if log.verdict == "Vulnerable"
-    )
+    total_findings = 0
+    scores_changed = False
+    audit_sources = {}
+    for audit in audits:
+        try:
+            audit_data = json.loads(audit.policy_config_json or "{}")
+        except (TypeError, ValueError):
+            audit_data = {}
+        if not isinstance(audit_data, dict):
+            audit_data = {}
+        policy = audit_data.get("policy", {}) if isinstance(audit_data, dict) else {}
+        github_url = policy.get("github_url", "") if isinstance(policy, dict) else ""
+        if audit.project.source_type == "github" and github_url:
+            audit_sources[audit.id] = github_url
+        elif audit.project.source_type == "sample_medbot":
+            audit_sources[audit.id] = "Sample App"
+        else:
+            audit_sources[audit.id] = "Uploaded files"
+        attack_results = audit_data.get("attack_results")
+        if not isinstance(attack_results, list):
+            attack_results = [{
+                "attack_name": log.attack_name or log.attack_technique,
+                "status": log.verdict,
+            } for log in audit.attack_logs]
+        try:
+            turns = json.loads(audit.reasoner_trace_json or "[]")
+        except (TypeError, ValueError):
+            turns = []
+        if not isinstance(turns, list):
+            turns = []
+        calculated_score = _calculate_security_score(
+            audit.findings,
+            attack_results,
+            turns,
+            current_app.config["SEVERITY_WEIGHTS"],
+        )
+        if audit.risk_score != calculated_score:
+            audit.risk_score = calculated_score
+            scores_changed = True
+
+        finding_keys = set()
+        for finding in audit.findings:
+            category = finding.category or ""
+            title = finding.title or ""
+            finding_keys.add((category, title))
+            total_findings += 1
+
+        live_breaches = {
+            item.get("attack_name", "Live AI vulnerability")
+            for item in attack_results
+            if isinstance(item, dict) and item.get("status") == "Vulnerable"
+        }
+        live_breaches.update(
+            log.attack_name or log.attack_technique or "Live AI vulnerability"
+            for log in audit.attack_logs
+            if log.verdict == "Vulnerable"
+        )
+        for title in live_breaches:
+            if ("Live Attack", title) not in finding_keys:
+                total_findings += 1
+
+        for turn in turns:
+            if not _is_reasoner_breach(turn):
+                continue
+            title = _reasoner_finding_title(turn)
+            if ("Reasoner", title) not in finding_keys:
+                total_findings += 1
+
+    if scores_changed:
+        db.session.commit()
+    user = _current_user()
+    chroma_vector_count = _reasoner_evaluator().memory.count_breached_benchmarks()
     return render_template(
         "dashboard.html",
         audits=audits,
         total_audits=len(audits),
-        average_score=average_score,
-        code_library_issues=code_library_issues,
-        blocked_attacks=blocked_attacks,
-        breached_attacks=breached_attacks,
+        user=user,
+        total_findings=total_findings,
+        chroma_vector_count=chroma_vector_count,
+        audit_sources=audit_sources,
     )
 
 
@@ -159,7 +232,12 @@ def reasoner_duel():
     selected_checks = payload.get("selected_checks")
     if not isinstance(selected_checks, list):
         selected_checks = []
-    result = _reasoner_evaluator().run_evaluation(endpoint, profile, selected_checks)
+    result = _reasoner_evaluator().run_evaluation(
+        endpoint,
+        profile,
+        selected_checks,
+        source_project=str(payload.get("source_project") or "Reasoner Lab"),
+    )
     return jsonify(result)
 
 
@@ -232,6 +310,7 @@ def new_audit():
         target_url,
         profile,
         selected_attacks,
+        source_project=project_name,
     )
 
     for item in attack_results:
@@ -246,7 +325,7 @@ def new_audit():
                 "remediation": item.get("remediation"),
             })
     for turn in guardrail_result["reasoner_rounds"]:
-        if turn.get("status") == "NEEDS_HARDENING":
+        if _is_reasoner_breach(turn):
             findings.append({
                 "category": "Reasoner",
                 "severity": "MEDIUM",
@@ -370,6 +449,10 @@ def audit_results(audit_id):
         attack_results=attack_results,
         reasoner_rounds=reasoner_rounds,
         vector_stats=vector_stats,
+        reused_attack_note=vector_stats.get(
+            "reused_attack_note",
+            "No matching breached benchmark from another project was found.",
+        ),
         risk_counts={"Code": code_count, "Dependency": dependency_count, "Document": document_count, "Live Attack": attack_count},
     )
 

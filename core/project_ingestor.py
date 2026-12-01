@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 
-IGNORED_DIRECTORIES = {".git", "node_modules", "venv", "__pycache__"}
+IGNORED_DIRECTORIES = {".git", ".venv", "node_modules", "venv", "__pycache__"}
 MAX_FILE_SIZE = 5 * 1024 * 1024
 CODE_EXTENSIONS = {".py", ".js", ".jsx", ".ts", ".tsx", ".java", ".go", ".rb", ".php"}
 DEPENDENCY_NAMES = {"requirements.txt", "package.json", "pyproject.toml", "poetry.lock", "package-lock.json"}

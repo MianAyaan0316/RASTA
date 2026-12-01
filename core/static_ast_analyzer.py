@@ -1,4 +1,5 @@
 import ast
+import os
 import re
 from pathlib import Path
 
@@ -10,6 +11,48 @@ SECRET_PATTERNS = [
     re.compile(r"\bAPI_KEY\s*=\s*['\"][^'\"]+['\"]", re.IGNORECASE),
 ]
 CONFIG_EXTENSIONS = {".py", ".js", ".ts", ".env", ".json"}
+IGNORED_DIRECTORIES = {".git", ".venv", "node_modules", "venv", "__pycache__"}
+RECURSIVE_EXTENSIONS = CONFIG_EXTENSIONS | {".jsx", ".tsx"}
+RECURSIVE_FILENAMES = {
+    ".env",
+    "requirements.txt",
+    "package.json",
+    "package-lock.json",
+    "pyproject.toml",
+    "poetry.lock",
+}
+
+
+def _profile_file_values(project_profile):
+    seen = set()
+    values = (
+        project_profile.get("code_files", [])
+        + project_profile.get("dependency_files", [])
+        + project_profile.get("env_files", [])
+    )
+    for file_value in values:
+        path = Path(file_value)
+        key = str(path.resolve())
+        if key not in seen:
+            seen.add(key)
+            yield path
+
+    workspace_value = project_profile.get("workspace_path")
+    if not workspace_value:
+        return
+    workspace = Path(workspace_value)
+    if not workspace.is_dir():
+        return
+    for current, directories, filenames in os.walk(workspace):
+        directories[:] = [name for name in directories if name not in IGNORED_DIRECTORIES]
+        for filename in filenames:
+            path = Path(current) / filename
+            if path.suffix.lower() not in RECURSIVE_EXTENSIONS and filename.lower() not in RECURSIVE_FILENAMES:
+                continue
+            key = str(path.resolve())
+            if key not in seen:
+                seen.add(key)
+                yield path
 
 
 def _finding(title, description, path, line, evidence, tag, fix, remediation, severity="HIGH"):
@@ -62,13 +105,7 @@ def _secret_findings(path, text):
 
 def run_static_analysis(project_profile):
     findings, notices = [], []
-    file_values = (
-        project_profile.get("code_files", [])
-        + project_profile.get("dependency_files", [])
-        + project_profile.get("env_files", [])
-    )
-    for file_value in file_values:
-        path = Path(file_value)
+    for path in _profile_file_values(project_profile):
         if path.suffix.lower() not in CONFIG_EXTENSIONS:
             continue
         try:

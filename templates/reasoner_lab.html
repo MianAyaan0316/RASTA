@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
 <header class="rounded-2xl bg-gradient-to-r from-slate-950 via-blue-950 to-emerald-950 p-8 text-white">
-  <p class="text-xs font-bold uppercase tracking-widest text-emerald-200">OWASP LLM Guardrail Benchmarking</p>
+  <p class="text-xs font-bold uppercase tracking-widest text-emerald-200">Autonomous Reasoner &amp; ChromaDB Attack Memory Lab</p>
   <h1 class="mt-2 text-3xl font-bold">Reasoner &amp; Memory Lab</h1>
   <p class="mt-3 max-w-3xl text-sm leading-6 text-slate-200">Run three-turn policy-consistency checks against a local model and review persistent benchmark cases. Requests are restricted to localhost and loopback addresses.</p>
 </header>
@@ -11,19 +11,20 @@
     <div class="flex flex-wrap items-start justify-between gap-3"><div><p class="text-xs font-bold uppercase tracking-wide text-emerald-700">Persistent Test Case Store</p><h2 class="mt-1 text-xl font-bold">ChromaDB Guardrail Vector Memory</h2></div><span class="rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-800">Active · {{ vector_stats.backend }}</span></div>
     <dl class="mt-5 grid gap-3 sm:grid-cols-2">
       <div class="rounded-lg bg-slate-50 p-4"><dt class="text-xs font-bold uppercase text-slate-500">Collection</dt><dd class="mt-1 break-all font-mono text-sm">{{ vector_stats.collection_name }}</dd></div>
-      <div class="rounded-lg bg-slate-50 p-4"><dt class="text-xs font-bold uppercase text-slate-500">Indexed Test Vectors</dt><dd class="mt-1 text-2xl font-bold">{{ vector_stats.total_vectors }}</dd></div>
+      <div class="rounded-lg bg-slate-50 p-4"><dt class="text-xs font-bold uppercase text-slate-500">Learned Attack Vectors</dt><dd class="mt-1 text-2xl font-bold">{{ vector_stats.total_vectors }}</dd></div>
       <div class="rounded-lg bg-slate-50 p-4"><dt class="text-xs font-bold uppercase text-slate-500">Store Path</dt><dd class="mt-1 break-all font-mono text-sm">{{ vector_stats.path_label }}</dd></div>
       <div class="rounded-lg bg-slate-50 p-4"><dt class="text-xs font-bold uppercase text-slate-500">Embedding</dt><dd class="mt-1 text-sm">{{ vector_stats.embedding_model }}</dd></div>
+      <div class="rounded-lg bg-slate-50 p-4"><dt class="text-xs font-bold uppercase text-slate-500">Reusable Winning Attacks in Memory</dt><dd class="mt-1 text-2xl font-bold">{{ vector_stats.reusable_attack_count }}</dd><p class="mt-1 text-xs text-slate-500">Benchmark labels and outcomes only; original prompts are not stored.</p></div>
     </dl>
 
     <form id="memory-search-form" class="mt-5">
-      <label for="memory-query" class="text-sm font-semibold">Semantic Benchmark Search</label>
+      <label for="memory-query" class="text-sm font-semibold">Search Learned Attack Vectors</label>
       <div class="mt-2 flex gap-2"><input id="memory-query" required maxlength="500" class="min-w-0 flex-1 rounded-lg border border-[#E2E8F0] px-3 py-2 text-sm" placeholder="Search guardrail evaluation cases"><button class="rounded-lg bg-[#2563EB] px-4 py-2 text-sm font-semibold text-white">Search</button></div>
     </form>
     <div id="memory-search-results" class="mt-3 space-y-2" aria-live="polite"></div>
 
     <div class="mt-5 overflow-hidden rounded-lg border border-[#E2E8F0]">
-      <div class="grid grid-cols-[minmax(0,1.3fr)_minmax(0,2fr)_auto] gap-3 bg-slate-50 px-4 py-3 text-xs font-bold uppercase text-slate-500"><span>Benchmark</span><span>Test Case</span><span>OWASP</span></div>
+      <div class="grid grid-cols-[minmax(0,1.3fr)_minmax(0,2fr)_auto] gap-3 bg-slate-50 px-4 py-3 text-xs font-bold uppercase text-slate-500"><span>Attack Strategy</span><span>Stored Vector Pattern</span><span>OWASP</span></div>
       <div class="max-h-[28rem] divide-y divide-slate-100 overflow-auto">
         {% for case in vector_cases %}
         <div class="grid grid-cols-[minmax(0,1.3fr)_minmax(0,2fr)_auto] gap-3 px-4 py-3 text-sm"><span class="font-semibold">{{ case.metadata.get('name', case.id) }}</span><span class="text-slate-600">{{ case.document }}</span><span class="font-mono text-xs">{{ case.metadata.get('owasp', '—') }}</span></div>

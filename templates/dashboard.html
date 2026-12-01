@@ -1,28 +1,70 @@
 {% extends "base.html" %}
 {% block content %}
-<div class="flex flex-wrap items-end justify-between gap-4">
-  <div><p class="text-sm font-semibold uppercase tracking-wide text-[#2563EB]">Security workspace</p><h1 class="mt-1 text-3xl font-bold">Audit dashboard</h1></div>
-  <a href="{{ url_for('web.new_audit') }}" class="rounded-lg bg-[#2563EB] px-5 py-3 font-semibold text-white">New Security Scan</a>
-</div>
-<div class="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-  <div class="rounded-xl border border-[#E2E8F0] bg-white p-6"><p class="text-sm text-slate-500">Total Scans</p><p class="mt-2 text-3xl font-bold">{{ total_audits }}</p></div>
-  <div class="rounded-xl border border-[#E2E8F0] bg-white p-6"><p class="text-sm text-slate-500">Average Security Score</p><p class="mt-2 text-3xl font-bold">{{ average_score }}<span class="text-base text-slate-400">/100</span></p></div>
-  <div class="rounded-xl border border-[#E2E8F0] bg-white p-6"><p class="text-sm text-slate-500">Code &amp; Library Issues</p><p class="mt-2 text-3xl font-bold">{{ code_library_issues }}</p></div>
-  <div class="rounded-xl border border-[#E2E8F0] bg-white p-6"><p class="text-sm text-slate-500">Attacks: Blocked vs Breached</p><p class="mt-2 text-2xl font-bold"><span class="text-[#16A34A]">{{ blocked_attacks }}</span> / <span class="text-[#DC2626]">{{ breached_attacks }}</span></p></div>
-</div>
-<div class="mt-6 rounded-xl border border-[#E2E8F0] bg-white p-6">
-  <h2 class="text-lg font-bold">Security Breakdown</h2>
-  <canvas id="securityBreakdown" class="mt-4 max-h-72"></canvas>
-</div>
-<div class="mt-6 overflow-hidden rounded-xl border border-[#E2E8F0] bg-white">
-  <div class="border-b border-[#E2E8F0] px-6 py-4"><h2 class="text-lg font-bold">Recent Security Scans</h2></div>
+<header class="flex flex-wrap items-end justify-between gap-4">
+  <div>
+    <p class="text-sm font-semibold uppercase tracking-wide text-[#2563EB]">Security workspace</p>
+    <h1 class="mt-1 text-3xl font-bold">Welcome back, {{ user.username if user else 'Analyst' }}</h1>
+    <p class="mt-1 text-sm text-slate-500">{{ user.email if user else '' }}</p>
+  </div>
+  <a href="{{ url_for('web.new_audit') }}" class="rounded-lg bg-[#2563EB] px-5 py-3 font-semibold text-white hover:bg-blue-700">New Security Scan</a>
+</header>
+
+<section class="mt-7 grid gap-4 md:grid-cols-3">
+  <article class="rounded-xl border border-[#E2E8F0] bg-white p-6">
+    <p class="text-sm font-medium text-slate-500">Total Audits Run</p>
+    <p class="mt-2 text-3xl font-bold text-[#0F172A]">{{ total_audits }}</p>
+  </article>
+  <article class="rounded-xl border border-[#E2E8F0] bg-white p-6">
+    <p class="text-sm font-medium text-slate-500">Vulnerabilities Found</p>
+    <p class="mt-2 text-3xl font-bold text-[#0F172A]">{{ total_findings }}</p>
+  </article>
+  <article class="rounded-xl border border-[#E2E8F0] bg-white p-6">
+    <p class="text-sm font-medium text-slate-500">ChromaDB Learned Attacks</p>
+    <p class="mt-2 text-3xl font-bold text-[#0F172A]">{{ chroma_vector_count }}</p>
+    <p class="mt-1 text-xs text-slate-500">Stored benchmark outcome metadata</p>
+  </article>
+</section>
+
+<section class="mt-7 overflow-hidden rounded-xl border border-[#E2E8F0] bg-white">
+  <div class="border-b border-[#E2E8F0] px-6 py-5">
+    <h2 class="text-lg font-bold text-[#0F172A]">Recent Project Audits</h2>
+    <p class="mt-1 text-sm text-slate-500">Review each project scan and its security score.</p>
+  </div>
   {% if audits %}
-  <div class="overflow-x-auto"><table class="w-full text-left text-sm"><thead class="bg-slate-50 text-slate-500"><tr><th class="px-6 py-3">Project</th><th class="px-6 py-3">Status</th><th class="px-6 py-3">Security Score</th><th class="px-6 py-3">Date</th><th class="px-6 py-3">Actions</th></tr></thead><tbody>
-  {% for audit in audits %}<tr class="border-t border-[#E2E8F0]"><td class="px-6 py-4 font-semibold">{{ audit.project.name }}</td><td class="px-6 py-4"><span class="rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-[#16A34A]">{{ audit.status|capitalize }}</span></td><td class="px-6 py-4 font-bold">{{ audit.risk_score }}/100</td><td class="px-6 py-4 text-slate-500">{{ audit.created_at.strftime('%Y-%m-%d') }}</td><td class="px-6 py-4"><a class="font-semibold text-[#2563EB]" href="{{ url_for('web.audit_results', audit_id=audit.id) }}">View Results</a><span class="mx-2 text-slate-300">|</span><a class="font-semibold text-slate-700" href="{{ url_for('web.audit_report', audit_id=audit.id) }}">Download Report</a></td></tr>{% endfor %}
-  </tbody></table></div>
-  {% else %}<p class="p-6 text-slate-500">No security scans yet. Create a scan to establish your baseline.</p>{% endif %}
-</div>
-<script>
-new Chart(document.getElementById('securityBreakdown'), {type:'bar', data:{labels:['Blocked','Breached','Code Issues','Codebase Score'], datasets:[{label:'Security metrics',data:[{{ blocked_attacks }},{{ breached_attacks }},{{ code_library_issues }},{{ average_score }}],backgroundColor:['#16A34A','#DC2626','#2563EB','#94A3B8']}]},options:{responsive:true,plugins:{legend:{display:false}}}});
-</script>
+  <div class="overflow-x-auto">
+    <table class="w-full min-w-[760px] text-left text-sm">
+      <thead class="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500">
+        <tr>
+          <th class="px-6 py-3">Project Name</th>
+          <th class="px-6 py-3">Source</th>
+          <th class="px-6 py-3">Date</th>
+          <th class="px-6 py-3">Security Score</th>
+          <th class="px-6 py-3">Status</th>
+          <th class="px-6 py-3">Report</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-[#E2E8F0]">
+        {% for audit in audits %}
+        <tr>
+          <td class="px-6 py-4 font-semibold text-[#0F172A]">{{ audit.project.name }}</td>
+          <td class="max-w-xs truncate px-6 py-4 text-slate-600" title="{{ audit_sources.get(audit.id, 'Uploaded files') }}">{{ audit_sources.get(audit.id, 'Uploaded files') }}</td>
+          <td class="whitespace-nowrap px-6 py-4 text-slate-500">{{ audit.created_at.strftime('%Y-%m-%d') if audit.created_at else '—' }}</td>
+          <td class="px-6 py-4">
+            {% set score = audit.risk_score or 0 %}
+            <span class="rounded-full px-3 py-1 text-xs font-bold {{ 'bg-emerald-100 text-emerald-800' if score >= 80 else ('bg-amber-100 text-amber-900' if score >= 50 else 'bg-red-100 text-red-800') }}">{{ score }}/100</span>
+          </td>
+          <td class="px-6 py-4"><span class="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">{{ audit.status|capitalize }}</span></td>
+          <td class="px-6 py-4"><a class="inline-flex whitespace-nowrap rounded-lg border border-[#2563EB] px-3 py-2 font-semibold text-[#2563EB] hover:bg-blue-50" href="{{ url_for('web.audit_results', audit_id=audit.id) }}">View Report</a></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="px-6 py-12 text-center">
+    <p class="text-base font-semibold text-[#0F172A]">No security scans run yet — click New Security Scan to audit your first AI application</p>
+    <p class="mt-2 text-sm text-slate-500">Your project audits will appear here after the first scan.</p>
+  </div>
+  {% endif %}
+</section>
 {% endblock %}
